@@ -1,1 +1,10 @@
 .vscode/
+
+# Local STM32 IDE settings for Lab 3
+project-3-USB-bootloader/Lab3_Application/.settings/
+project-3-USB-bootloader/Lab3_Bootloader/.settings/
+
+# Python temporary files
+__pycache__/
+*.pyc
+.venv/
