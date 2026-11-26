@@ -66,3 +66,18 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+if(CMAKE_OBJCOPY)
+    set(OBJCOPY_TOOL ${CMAKE_OBJCOPY})
+else()
+    find_program(OBJCOPY_TOOL arm-none-eabi-objcopy REQUIRED)
+endif()
+
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${OBJCOPY_TOOL}
+            -O binary
+            $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+            $<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/${CMAKE_PROJECT_NAME}.bin
+    COMMENT "Creating Lab3_Application.bin"
+    VERBATIM
+)

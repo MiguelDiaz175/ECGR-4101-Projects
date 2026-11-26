@@ -34,6 +34,8 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+#define APPLICATION_ADDRESS  0x08010000U
+#define APPLICATION_END      0x08100000U
 
 /* USER CODE END PD */
 
@@ -56,6 +58,9 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
+
+static void Bootloader_JumpToApplication(void);
+static void Bootloader_CheckUserButton(void);
 
 /* USER CODE END PFP */
 
@@ -109,6 +114,7 @@ int main(void)
         /* Requirement 1:
            Receive firmware and manage USB communication */
         Bootloader_Task();
+        Bootloader_CheckUserButton();
 
 
   }
@@ -236,7 +242,7 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
@@ -266,7 +272,76 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+static void Bootloader_Branch(uint32_t appStack, uint32_t appReset)
+    __attribute__((naked, noreturn));
 
+static void Bootloader_Branch(uint32_t appStack, uint32_t appReset)
+{
+    __asm volatile(
+        "msr msp, r0    \n"
+        "bx r1          \n"
+    );
+}
+
+static void Bootloader_JumpToApplication(void)
+{
+    uint32_t appStack = *(volatile uint32_t *)APPLICATION_ADDRESS;
+    uint32_t appReset = *(volatile uint32_t *)(APPLICATION_ADDRESS + 4U);
+
+    /* Validate the application's initial stack pointer. */
+    if ((appStack < 0x20000000U) || (appStack > 0x20050000U) ||
+        ((appStack & 0x7U) != 0U))
+    {
+        return;
+    }
+
+    /* Validate the application's reset handler and Thumb bit. */
+    if (((appReset & 1U) == 0U) ||
+        ((appReset & ~1U) < APPLICATION_ADDRESS) ||
+        ((appReset & ~1U) >= APPLICATION_END))
+    {
+        return;
+    }
+
+    /* Stop interrupts and SysTick before handing over control. */
+    __disable_irq();
+
+    SysTick->CTRL = 0U;
+    SysTick->LOAD = 0U;
+    SysTick->VAL = 0U;
+
+    uint32_t interruptCount = ((SCnSCB->ICTR & 0x0FU) + 1U);
+
+    for (uint32_t i = 0; i < interruptCount; i++)
+    {
+        NVIC->ICER[i] = 0xFFFFFFFFU;
+        NVIC->ICPR[i] = 0xFFFFFFFFU;
+    }
+
+    /* Relocate the vector table to the application. */
+    SCB->VTOR = APPLICATION_ADDRESS;
+
+    __DSB();
+    __ISB();
+
+    __enable_irq();
+
+    /* Set the application's stack pointer and branch to its reset handler. */
+    Bootloader_Branch(appStack, appReset);
+}
+
+static void Bootloader_CheckUserButton(void)
+{
+    if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)
+    {
+        HAL_Delay(30U);  /* Simple button debounce */
+
+        if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)
+        {
+            Bootloader_JumpToApplication();
+        }
+    }
+}
 /* USER CODE END 4 */
 
 /**
