@@ -34,7 +34,6 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define APP_ADDRESS           0x08010000UL   /* Application vector table   */
 #define APP_FLASH_END         0x08100000UL   /* End of 1 MB flash          */
 #define SRAM1_START           0x20000000UL
 #define SRAM1_END             0x20040000UL   /* 256 KB SRAM1               */
@@ -135,7 +134,10 @@ int main(void)
 
         /* Requirement 1:
            Receive firmware and manage USB communication */
-        Bootloader_Task();
+        if (Bootloader_Task())
+        {
+          JumpToApplication();   /* Requirement 2: image written, hand off. */
+        }
 
 
   }

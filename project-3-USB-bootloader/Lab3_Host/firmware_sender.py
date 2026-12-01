@@ -40,7 +40,7 @@ def send_firmware():
     with serial.Serial(
         PORT,
         BAUDRATE,
-        timeout=5,
+        timeout=20,  # covers ~11 s app-region erase before SIZE_OK
         write_timeout=5
     ) as ser:
 
@@ -76,7 +76,6 @@ def send_firmware():
             print(f"Received: {sent}/{len(firmware)} bytes")
 
         print("Firmware transfer completed successfully")
-        print("Note: Firmware was not written to flash.")
 
 if __name__ == "__main__":
     try:

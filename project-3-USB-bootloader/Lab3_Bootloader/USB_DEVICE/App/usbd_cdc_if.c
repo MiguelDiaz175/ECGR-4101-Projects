@@ -82,7 +82,6 @@ static uint16_t chunkIndex = 0;
 static uint32_t expectedFirmwareSize = 0;
 static uint32_t firmwareBytesProcessed = 0;
 static uint32_t lastActivityTime = 0;
-static uint32_t firmwareChecksum = 2166136261UL;
 
 static uint8_t updateStarted = 0;
 static volatile uint8_t replyInFlight = 0;
@@ -448,7 +447,6 @@ static void Bootloader_ResetReceiver(void)
 
     expectedFirmwareSize = 0;
     firmwareBytesProcessed = 0;
-    firmwareChecksum = 2166136261UL;
 
     updateStarted = 0;
     lastActivityTime = HAL_GetTick();
@@ -456,6 +454,7 @@ static void Bootloader_ResetReceiver(void)
 
 static void Bootloader_Fail(void)
 {
+    HAL_FLASH_Lock();
     rxState = RX_ERROR;
     pendingReply = REPLY_ERROR;
 }
@@ -507,6 +506,21 @@ static void Bootloader_ProcessByte(uint8_t data)
                         APPLICATION_FLASH_SIZE)
                 {
                     Bootloader_Fail();
+                    break;
+                }
+
+                /* App region = bank 1 pages 32-255 + bank 2 pages 0-255 (480 x 2 KB). */
+                FLASH_EraseInitTypeDef bank1 = { FLASH_TYPEERASE_PAGES, FLASH_BANK_1, 32U, 224U };
+                FLASH_EraseInitTypeDef bank2 = { FLASH_TYPEERASE_PAGES, FLASH_BANK_2, 0U, 256U };
+                uint32_t pageError;
+
+                HAL_FLASH_Unlock();
+                __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
+
+                if (HAL_FLASHEx_Erase(&bank1, &pageError) != HAL_OK ||
+                    HAL_FLASHEx_Erase(&bank2, &pageError) != HAL_OK)
+                {
+                    Bootloader_Fail();
                 }
                 else
                 {
@@ -533,9 +547,12 @@ static void Bootloader_ProcessByte(uint8_t data)
                     expectedFirmwareSize -
                     firmwareBytesProcessed;
 
+                /* Only the final chunk may be a non-multiple of 8,
+                   keeping every flash write double-word aligned. */
                 if (chunkLength == 0 ||
                     chunkLength > FIRMWARE_CHUNK_SIZE ||
-                    chunkLength > remaining)
+                    chunkLength > remaining ||
+                    ((chunkLength & 7U) && chunkLength != remaining))
                 {
                     Bootloader_Fail();
                 }
@@ -554,12 +571,24 @@ static void Bootloader_ProcessByte(uint8_t data)
 
             if (chunkIndex == chunkLength)
             {
-                /* Requirement 1: Validate reception only.
-                   Requirement 2 will program flash here. */
-                for (uint16_t i = 0; i < chunkLength; i++)
+                /* Pad a final partial double word with erased-flash bytes. */
+                while (chunkIndex & 7U)
                 {
-                    firmwareChecksum ^= firmwareChunk[i];
-                    firmwareChecksum *= 16777619UL;
+                    firmwareChunk[chunkIndex++] = 0xFF;
+                }
+
+                for (uint16_t i = 0; i < chunkIndex; i += 8U)
+                {
+                    uint64_t dword;
+                    memcpy(&dword, &firmwareChunk[i], 8U);
+
+                    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD,
+                            APP_ADDRESS + firmwareBytesProcessed + i,
+                            dword) != HAL_OK)
+                    {
+                        Bootloader_Fail();
+                        return;
+                    }
                 }
 
                 firmwareBytesProcessed += chunkLength;
@@ -567,6 +596,7 @@ static void Bootloader_ProcessByte(uint8_t data)
                 if (firmwareBytesProcessed ==
                     expectedFirmwareSize)
                 {
+                    HAL_FLASH_Lock();
                     pendingReply = REPLY_RECEIVED;
                     rxState = RX_DONE;
                 }
@@ -596,7 +626,8 @@ uint8_t Bootloader_UpdateStarted(void)
     return updateStarted;
 }
 
-void Bootloader_Task(void)
+/* Returns 1 once an image is fully written and RECEIVED has been sent. */
+uint8_t Bootloader_Task(void)
 {
     uint8_t data;
 
@@ -623,7 +654,7 @@ void Bootloader_Task(void)
     /* Wait for any previous USB reply to finish. */
     if (replyInFlight)
     {
-        return;
+        return 0;
     }
 
     /* Send a pending reply before consuming more data. */
@@ -682,19 +713,21 @@ void Bootloader_Task(void)
         }
 
 
-        return;
+        return 0;
     }
 
     /* Do not consume more bytes after completion/error. */
     
     if (rxState == RX_DONE || rxState == RX_ERROR)
     {
+        uint8_t done = (rxState == RX_DONE);
+
         /* Discard leftover bytes from the old transfer. */
         usbTail = usbHead;
         usbOverflow = 0;
 
         Bootloader_ResetReceiver();
-        return;
+        return done;
     }
 
 
@@ -710,6 +743,7 @@ void Bootloader_Task(void)
             break;
         }
     }
+    return 0;
 }
 
 

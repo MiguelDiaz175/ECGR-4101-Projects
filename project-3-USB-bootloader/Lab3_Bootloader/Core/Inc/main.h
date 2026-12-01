@@ -41,6 +41,7 @@ extern "C" {
 
 /* Exported constants --------------------------------------------------------*/
 /* USER CODE BEGIN EC */
+#define APP_ADDRESS 0x08010000UL
 
 /* USER CODE END EC */
 
