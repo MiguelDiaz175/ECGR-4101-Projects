@@ -91,9 +91,9 @@ int main(void)
   {
     updateRequested |= Bootloader_UpdateStarted();
 
-    /* Req 1: no UPDATE within the window. Req 4: User button (not mid-transfer). */
+    /* Req 1: no UPDATE within the window. Req 4: User button. */
     if (((!updateRequested && (HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS) ||
-         (!Bootloader_UpdateStarted() && HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)) &&
+         HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET) &&
         App_IsValid())
     {
       JumpToApplication();
@@ -289,19 +289,18 @@ static void JumpToApplication(void)
   uint32_t appReset = *(volatile uint32_t *)(APP_ADDRESS + 4U);
   void (*appEntry)(void) = (void (*)(void))appReset;
 
-  /* Detach from the host so the COM port disappears cleanly. */
+  /* Detach from the host, then return clocks and peripherals to reset state. */
   USBD_DeInit(&hUsbDeviceFS);
+  HAL_RCC_DeInit();
+  HAL_DeInit();
 
   __disable_irq();
 
-  /* Stop SysTick so it cannot fire before the app sets up its own. */
+  /* Stop SysTick (HAL_RCC_DeInit restarts it) so it cannot fire into the app. */
   SysTick->CTRL = 0;
   SysTick->LOAD = 0;
   SysTick->VAL  = 0;
-
-  /* Return clocks and peripherals to their reset state. */
-  HAL_RCC_DeInit();
-  HAL_DeInit();
+  SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
 
   /* Disable and clear every pending NVIC interrupt. */
   for (uint32_t i = 0; i < (sizeof(NVIC->ICER) / sizeof(NVIC->ICER[0])); i++)

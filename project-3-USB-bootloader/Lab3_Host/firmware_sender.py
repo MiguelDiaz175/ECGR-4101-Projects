@@ -59,6 +59,7 @@ def send_firmware():
     ) as ser:
 
         time.sleep(1)
+        ser.reset_input_buffer()  # drop any reply left from an interrupted run
 
         print("Requesting update mode...")
         ser.write(b"UPDATE")
