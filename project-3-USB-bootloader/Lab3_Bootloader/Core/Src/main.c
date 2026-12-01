@@ -79,67 +79,30 @@ static void JumpToApplication(void);
   */
 int main(void)
 {
-   HAL_Init();
+  HAL_Init();
   SystemClock_Config();
   MX_GPIO_Init();
-  MX_USB_DEVICE_Init();   /* Starts USB enumeration - your laptop will show a new
-                              virtual COM port once this call returns. */
- 
-  
+  MX_USB_DEVICE_Init();
 
-  /* Requirement 1: Update-mode window.
-     After reset the bootloader listens for BOOT_WAIT_TIMEOUT_MS. If the host
-     sends "UPDATE" in that time, the window is cancelled and the bootloader
-     stays put for the transfer (leave afterwards with the User button).
-     If nothing arrives and a valid application is installed, launch it.
-     With no valid application, stay in the bootloader indefinitely. */
   uint32_t bootStartTick = HAL_GetTick();
   uint8_t updateRequested = 0;
 
   while (1)
   {
-    if (!updateRequested)
+    updateRequested |= Bootloader_UpdateStarted();
+
+    /* Req 1: no UPDATE within the window. Req 4: User button (not mid-transfer). */
+    if (((!updateRequested && (HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS) ||
+         (!Bootloader_UpdateStarted() && HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)) &&
+        App_IsValid())
     {
-      if (Bootloader_UpdateStarted())
-      {
-        updateRequested = 1;   /* Latched: never auto-launch after this. */
-      }
-      else if ((HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS &&
-               App_IsValid())
-      {
-        JumpToApplication();   /* Does not return. */
-      }
+      JumpToApplication();
     }
 
-    /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
-       automatically - they arrive in CDC_Receive_FS(), inside
-       USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
-       You will need a way to get bytes from that callback into this loop
-       (for example, a shared buffer and a flag), or do your flash
-       programming directly from within that callback instead. Either way,
-       figure out how you'll recognize when the full image has arrived. */
-
-    /* TODO (Requirement 2): Once you have erased the application's flash
-       region and accumulated a full aligned double word of incoming bytes,
-       unlock the flash controller and program that double word starting at
-       0x08010000. Repeat until the entire image has been written, then lock
-       the flash controller again. */
-
-    /* TODO (Requirement 4): Check whether the User button (B1_Pin on GPIOC)
-       is pressed. If it is, relocate the vector table with SCB->VTOR, reset
-       the stack pointer using the application's initial MSP value, and
-       branch to the application's reset handler at 0x08010000 - this does
-       not require a completed firmware transfer first. */
-
-
-        /* Requirement 1:
-           Receive firmware and manage USB communication */
-        if (Bootloader_Task())
-        {
-          JumpToApplication();   /* Requirement 2: image written, hand off. */
-        }
-
-
+    if (Bootloader_Task())   /* Req 2: new image written. */
+    {
+      JumpToApplication();
+    }
   }
 }
 
