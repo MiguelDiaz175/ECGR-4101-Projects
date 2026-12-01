@@ -589,6 +589,13 @@ static void Bootloader_ProcessByte(uint8_t data)
     }
 }
 
+/* Returns 1 once the host has sent "UPDATE" and a transfer is in progress.
+   main() uses this to cancel the auto-launch window (Requirement 1). */
+uint8_t Bootloader_UpdateStarted(void)
+{
+    return updateStarted;
+}
+
 void Bootloader_Task(void)
 {
     uint8_t data;

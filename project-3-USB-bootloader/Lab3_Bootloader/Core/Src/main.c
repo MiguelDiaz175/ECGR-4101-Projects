@@ -23,6 +23,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usbd_core.h"
 
 /* USER CODE END Includes */
 
@@ -33,7 +34,14 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define APP_ADDRESS           0x08010000UL   /* Application vector table   */
+#define APP_FLASH_END         0x08100000UL   /* End of 1 MB flash          */
+#define SRAM1_START           0x20000000UL
+#define SRAM1_END             0x20040000UL   /* 256 KB SRAM1               */
 
+/* Requirement 1: how long after reset the bootloader waits for the host to
+   send "UPDATE" before launching the installed application on its own. */
+#define BOOT_WAIT_TIMEOUT_MS  10000UL
 
 /* USER CODE END PD */
 
@@ -46,7 +54,7 @@
 UART_HandleTypeDef hlpuart1;
 
 /* USER CODE BEGIN PV */
-
+extern USBD_HandleTypeDef hUsbDeviceFS;
 
 
 /* USER CODE END PV */
@@ -56,6 +64,8 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
+static uint8_t App_IsValid(void);
+static void JumpToApplication(void);
 
 /* USER CODE END PFP */
 
@@ -78,13 +88,30 @@ int main(void)
  
   
 
-  /* TODO (Requirement 1): Decide here how the bootloader knows a new firmware
-     image is about to arrive, versus just sitting idle until the user button
-     is pressed (Requirement 4). A timeout window measured from this point,
-     or a flag left behind by the application, are both reasonable options. */
+  /* Requirement 1: Update-mode window.
+     After reset the bootloader listens for BOOT_WAIT_TIMEOUT_MS. If the host
+     sends "UPDATE" in that time, the window is cancelled and the bootloader
+     stays put for the transfer (leave afterwards with the User button).
+     If nothing arrives and a valid application is installed, launch it.
+     With no valid application, stay in the bootloader indefinitely. */
+  uint32_t bootStartTick = HAL_GetTick();
+  uint8_t updateRequested = 0;
 
   while (1)
   {
+    if (!updateRequested)
+    {
+      if (Bootloader_UpdateStarted())
+      {
+        updateRequested = 1;   /* Latched: never auto-launch after this. */
+      }
+      else if ((HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS &&
+               App_IsValid())
+      {
+        JumpToApplication();   /* Does not return. */
+      }
+    }
+
     /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
        automatically - they arrive in CDC_Receive_FS(), inside
        USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
@@ -266,6 +293,72 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+/* An installed application is considered valid if its vector table holds an
+   initial stack pointer inside SRAM1 and a reset handler inside the
+   application's flash region. Erased flash (0xFFFFFFFF) fails both checks. */
+static uint8_t App_IsValid(void)
+{
+  uint32_t appMsp   = *(volatile uint32_t *)APP_ADDRESS;
+  uint32_t appReset = *(volatile uint32_t *)(APP_ADDRESS + 4U);
+
+  if (appMsp <= SRAM1_START || appMsp > SRAM1_END)
+  {
+    return 0;
+  }
+
+  if (appReset < APP_ADDRESS || appReset >= APP_FLASH_END)
+  {
+    return 0;
+  }
+
+  return 1;
+}
+
+/* Hand control to the application at APP_ADDRESS: shut down what the
+   bootloader started, relocate the vector table, load the application's
+   MSP and branch to its reset handler. Reusable for Requirements 2 and 4. */
+static void JumpToApplication(void)
+{
+  uint32_t appMsp   = *(volatile uint32_t *)APP_ADDRESS;
+  uint32_t appReset = *(volatile uint32_t *)(APP_ADDRESS + 4U);
+  void (*appEntry)(void) = (void (*)(void))appReset;
+
+  /* Detach from the host so the COM port disappears cleanly. */
+  USBD_DeInit(&hUsbDeviceFS);
+
+  __disable_irq();
+
+  /* Stop SysTick so it cannot fire before the app sets up its own. */
+  SysTick->CTRL = 0;
+  SysTick->LOAD = 0;
+  SysTick->VAL  = 0;
+
+  /* Return clocks and peripherals to their reset state. */
+  HAL_RCC_DeInit();
+  HAL_DeInit();
+
+  /* Disable and clear every pending NVIC interrupt. */
+  for (uint32_t i = 0; i < (sizeof(NVIC->ICER) / sizeof(NVIC->ICER[0])); i++)
+  {
+    NVIC->ICER[i] = 0xFFFFFFFFUL;
+    NVIC->ICPR[i] = 0xFFFFFFFFUL;
+  }
+
+  /* Relocate the vector table and load the application's stack pointer. */
+  SCB->VTOR = APP_ADDRESS;
+  __DSB();
+  __ISB();
+  __set_MSP(appMsp);
+
+  __enable_irq();
+
+  appEntry();
+
+  while (1)
+  {
+  }
+}
 
 /* USER CODE END 4 */
 
