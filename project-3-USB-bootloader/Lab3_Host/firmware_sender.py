@@ -3,8 +3,9 @@ import serial
 import struct
 import time
 from pathlib import Path
+from serial.tools import list_ports
 
-PORT = "COM4"  # Change to the STM32 USB CDC COM port
+BOOTLOADER_VID_PID = (0x0483, 0x5740)  # Lab3_Bootloader usbd_desc.c
 BAUDRATE = 115200
 CHUNK_SIZE = 256
 
@@ -15,6 +16,16 @@ FIRMWARE_PATH = (
     / "Debug"
     / "Lab3_Application.bin"
 )
+
+def find_port(timeout=30):
+    print("Waiting for bootloader COM port (press Reset on the board)...")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for port in list_ports.comports():
+            if (port.vid, port.pid) == BOOTLOADER_VID_PID:
+                return port.device
+        time.sleep(0.2)
+    raise RuntimeError("Bootloader COM port not found")
 
 def wait_for_response(ser, expected):
     response = ser.readline().decode(
@@ -37,14 +48,18 @@ def send_firmware():
 
     print(f"Firmware size: {len(firmware)} bytes")
 
+    port = find_port()
+    print(f"Using {port}")
+
     with serial.Serial(
-        PORT,
+        port,
         BAUDRATE,
-        timeout=5,
+        timeout=20,  # covers ~11 s app-region erase before SIZE_OK
         write_timeout=5
     ) as ser:
 
         time.sleep(1)
+        ser.reset_input_buffer()  # drop any reply left from an interrupted run
 
         print("Requesting update mode...")
         ser.write(b"UPDATE")
@@ -76,7 +91,6 @@ def send_firmware():
             print(f"Received: {sent}/{len(firmware)} bytes")
 
         print("Firmware transfer completed successfully")
-        print("Note: Firmware was not written to flash.")
 
 if __name__ == "__main__":
     try:

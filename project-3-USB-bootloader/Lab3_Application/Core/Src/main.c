@@ -35,6 +35,7 @@ int main(void)
   HAL_Init();
   SystemClock_Config();
   MX_GPIO_Init();
+  __enable_irq();
 
   while (1)
   {

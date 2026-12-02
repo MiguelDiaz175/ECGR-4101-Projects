@@ -23,6 +23,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usbd_core.h"
 
 /* USER CODE END Includes */
 
@@ -33,9 +34,13 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define APP_FLASH_END         0x08100000UL   /* End of 1 MB flash          */
+#define SRAM1_START           0x20000000UL
+#define SRAM1_END             0x20040000UL   /* 256 KB SRAM1               */
 
-#define APPLICATION_ADDRESS  0x08010000U
-#define APPLICATION_END      0x08100000U
+/* Requirement 1: how long after reset the bootloader waits for the host to
+   send "UPDATE" before launching the installed application on its own. */
+#define BOOT_WAIT_TIMEOUT_MS  10000UL
 
 /* USER CODE END PD */
 
@@ -48,7 +53,7 @@
 UART_HandleTypeDef hlpuart1;
 
 /* USER CODE BEGIN PV */
-
+extern USBD_HandleTypeDef hUsbDeviceFS;
 
 
 /* USER CODE END PV */
@@ -58,9 +63,8 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
-
-static void Bootloader_JumpToApplication(void);
-static void Bootloader_CheckUserButton(void);
+static uint8_t App_IsValid(void);
+static void JumpToApplication(void) __attribute__((noreturn));
 
 /* USER CODE END PFP */
 
@@ -75,48 +79,32 @@ static void Bootloader_CheckUserButton(void);
   */
 int main(void)
 {
-   HAL_Init();
+  HAL_Init();
   SystemClock_Config();
   MX_GPIO_Init();
-  MX_USB_DEVICE_Init();   /* Starts USB enumeration - your laptop will show a new
-                              virtual COM port once this call returns. */
- 
-  
+  MX_USB_DEVICE_Init();
 
-  /* TODO (Requirement 1): Decide here how the bootloader knows a new firmware
-     image is about to arrive, versus just sitting idle until the user button
-     is pressed (Requirement 4). A timeout window measured from this point,
-     or a flag left behind by the application, are both reasonable options. */
+  uint32_t bootStartTick = HAL_GetTick();
+  uint8_t updateRequested = 0;
 
   while (1)
   {
-    /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
-       automatically - they arrive in CDC_Receive_FS(), inside
-       USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
-       You will need a way to get bytes from that callback into this loop
-       (for example, a shared buffer and a flag), or do your flash
-       programming directly from within that callback instead. Either way,
-       figure out how you'll recognize when the full image has arrived. */
+    uint8_t updateComplete = Bootloader_Task();
+    updateRequested |= Bootloader_UpdateStarted();
 
-    /* TODO (Requirement 2): Once you have erased the application's flash
-       region and accumulated a full aligned double word of incoming bytes,
-       unlock the flash controller and program that double word starting at
-       0x08010000. Repeat until the entire image has been written, then lock
-       the flash controller again. */
+    if (updateComplete && App_IsValid())
+    {
+      JumpToApplication();
+    }
 
-    /* TODO (Requirement 4): Check whether the User button (B1_Pin on GPIOC)
-       is pressed. If it is, relocate the vector table with SCB->VTOR, reset
-       the stack pointer using the application's initial MSP value, and
-       branch to the application's reset handler at 0x08010000 - this does
-       not require a completed firmware transfer first. */
-
-
-        /* Requirement 1:
-           Receive firmware and manage USB communication */
-        Bootloader_Task();
-        Bootloader_CheckUserButton();
-
-
+    /* Do not launch while an update is active: the vector table may already
+       look valid even though the rest of the image is still incomplete. */
+    if (!updateRequested && App_IsValid() &&
+        (((HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS) ||
+         (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)))
+    {
+      JumpToApplication();
+    }
   }
 }
 
@@ -272,75 +260,87 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-static void Bootloader_Branch(uint32_t appStack, uint32_t appReset)
+/* An installed application is considered valid if its vector table holds an
+   initial stack pointer inside SRAM1 and a reset handler inside the
+   application's flash region. Erased flash (0xFFFFFFFF) fails both checks. */
+static uint8_t App_IsValid(void)
+{
+  uint32_t appMsp   = *(volatile uint32_t *)APP_ADDRESS;
+  uint32_t appReset = *(volatile uint32_t *)(APP_ADDRESS + 4U);
+
+  if (appMsp <= SRAM1_START || appMsp > SRAM1_END || (appMsp & 0x7U) != 0U)
+  {
+    return 0;
+  }
+
+  if ((appReset & 1U) == 0U ||
+      (appReset & ~1U) < APP_ADDRESS ||
+      (appReset & ~1U) >= APP_FLASH_END)
+  {
+    return 0;
+  }
+
+  return 1;
+}
+
+/* Hand control to the application at APP_ADDRESS: shut down what the
+   bootloader started, relocate the vector table, load the application's
+   MSP and branch to its reset handler. Reusable for Requirements 2 and 4. */
+#if defined(__arm__) || defined(__thumb__)
+static void Bootloader_Branch(uint32_t appMsp, uint32_t appReset)
     __attribute__((naked, noreturn));
 
-static void Bootloader_Branch(uint32_t appStack, uint32_t appReset)
+static void Bootloader_Branch(uint32_t appMsp, uint32_t appReset)
 {
-    __asm volatile(
-        "msr msp, r0    \n"
-        "bx r1          \n"
-    );
+  __asm volatile(
+      "msr msp, r0    \n"
+      "bx r1          \n"
+  );
 }
+#else
+/* Host-test path used by Lab3_Tests/sim. */
+static void Bootloader_Branch(uint32_t appMsp, uint32_t appReset)
+    __attribute__((noreturn));
 
-static void Bootloader_JumpToApplication(void)
+static void Bootloader_Branch(uint32_t appMsp, uint32_t appReset)
 {
-    uint32_t appStack = *(volatile uint32_t *)APPLICATION_ADDRESS;
-    uint32_t appReset = *(volatile uint32_t *)(APPLICATION_ADDRESS + 4U);
-
-    /* Validate the application's initial stack pointer. */
-    if ((appStack < 0x20000000U) || (appStack > 0x20050000U) ||
-        ((appStack & 0x7U) != 0U))
-    {
-        return;
-    }
-
-    /* Validate the application's reset handler and Thumb bit. */
-    if (((appReset & 1U) == 0U) ||
-        ((appReset & ~1U) < APPLICATION_ADDRESS) ||
-        ((appReset & ~1U) >= APPLICATION_END))
-    {
-        return;
-    }
-
-    /* Stop interrupts and SysTick before handing over control. */
-    __disable_irq();
-
-    SysTick->CTRL = 0U;
-    SysTick->LOAD = 0U;
-    SysTick->VAL = 0U;
-
-    uint32_t interruptCount = ((SCnSCB->ICTR & 0x0FU) + 1U);
-
-    for (uint32_t i = 0; i < interruptCount; i++)
-    {
-        NVIC->ICER[i] = 0xFFFFFFFFU;
-        NVIC->ICPR[i] = 0xFFFFFFFFU;
-    }
-
-    /* Relocate the vector table to the application. */
-    SCB->VTOR = APPLICATION_ADDRESS;
-
-    __DSB();
-    __ISB();
-
-    __enable_irq();
-
-    /* Set the application's stack pointer and branch to its reset handler. */
-    Bootloader_Branch(appStack, appReset);
+  __set_MSP(appMsp);
+  ((void (*)(void))(uintptr_t)appReset)();
+  for (;;) {}
 }
+#endif
 
-static void Bootloader_CheckUserButton(void)
+static void JumpToApplication(void)
 {
-    if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)
-    {
-        HAL_Delay(30U);  /* Simple button debounce */
+  uint32_t appMsp   = *(volatile uint32_t *)APP_ADDRESS;
+  uint32_t appReset = *(volatile uint32_t *)(APP_ADDRESS + 4U);
 
-        if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)
-        {
-            Bootloader_JumpToApplication();
-        }
-    }
+  /* Detach from the host, then return clocks and peripherals to reset state. */
+  USBD_DeInit(&hUsbDeviceFS);
+  HAL_RCC_DeInit();
+  HAL_DeInit();
+
+  __disable_irq();
+
+  /* Stop SysTick (HAL_RCC_DeInit restarts it) so it cannot fire into the app. */
+  SysTick->CTRL = 0;
+  SysTick->LOAD = 0;
+  SysTick->VAL  = 0;
+  SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
+
+  /* Disable and clear every pending NVIC interrupt. */
+  for (uint32_t i = 0; i < (sizeof(NVIC->ICER) / sizeof(NVIC->ICER[0])); i++)
+  {
+    NVIC->ICER[i] = 0xFFFFFFFFUL;
+    NVIC->ICPR[i] = 0xFFFFFFFFUL;
+  }
+
+  /* Relocate the vector table. Keep PRIMASK set until the application's C
+     runtime has initialized .data/.bss and main explicitly enables IRQs. */
+  SCB->VTOR = APP_ADDRESS;
+  __DSB();
+  __ISB();
+  Bootloader_Branch(appMsp, appReset);
 }
 /* USER CODE END 4 */
 
