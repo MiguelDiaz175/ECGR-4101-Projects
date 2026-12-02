@@ -1,16 +1,126 @@
 # Project 3 - USB Bootloader
 
 USB CDC bootloader for the STM32 NUCLEO-L496ZG-P. The bootloader receives an
-application image from a Python host, erases and programs the application flash
-region, and transfers control to the new application.
+application image from a Python host over the board's USB OTG FS port, erases
+and programs the application flash region, and hands control to the new
+application when the User button is pressed.
+
+**Demo video:** <!-- TODO: paste the unlisted YouTube link here --> _YouTube link goes here_
 
 ## Project layout
 
-- `Lab3_Bootloader/` - bootloader linked at `0x08000000`
-- `Lab3_Application/` - sample LED application linked at `0x08010000`
+- `Lab3_Bootloader/` - bootloader, linked at `0x08000000` (64 KB)
+- `Lab3_Application/` - minimal LED-blink application, linked at `0x08010000` (960 KB)
 - `Lab3_Host/firmware_sender.py` - Python USB CDC update tool
-- `Lab3_Tests/` - host-side requirement and recovery tests
+- `Lab3_Tests/` - host-side simulation tests for every requirement
 - `project-3-stm/` - original blank Project 3 scaffold retained for reference
+
+## How it works
+
+### Flash layout
+
+| Region      | Address range               | Size   | Pages (2 KB)                          |
+|-------------|-----------------------------|--------|---------------------------------------|
+| Bootloader  | `0x08000000` - `0x0800FFFF` | 64 KB  | 0-31 (bank 1)                         |
+| Application | `0x08010000` - `0x080FFFFF` | 960 KB | 32-255 (bank 1) + 0-255 (bank 2) = 480 |
+
+Each project's `STM32L496xx_FLASH.ld` encodes its half of this split.
+
+### Requirement 1 - USB port and update-mode trigger
+
+`MX_USB_DEVICE_Init()` starts the CubeMX USB device stack, so the board
+enumerates as a CDC virtual COM port (VID/PID `0483:5740`). After reset the
+bootloader opens a **10 second update window**:
+
+- If the host sends the 6-byte command `UPDATE` inside the window, the
+  bootloader replies `UPDATE_OK` and stays in update mode.
+- If nothing arrives and a valid application is installed, the bootloader
+  launches it when the window expires.
+- With no valid application installed (erased or garbage vector table), the
+  bootloader waits indefinitely.
+
+USB packets arrive in `CDC_Receive_FS()` (`USB_DEVICE/App/usbd_cdc_if.c`),
+which only copies them into a 4 KB ring buffer. The main loop drains the ring
+through `Bootloader_Task()`, so flash work never runs inside the USB interrupt.
+
+The **end of the transfer is found from a length prefix**: right after
+`UPDATE`, the host sends the image size as a little-endian `uint32`. The
+bootloader rejects a size of 0 or anything larger than 960 KB, and knows it is
+done when exactly that many bytes have been programmed. A 15 second inactivity
+timeout aborts a stalled transfer (reply `ERROR`) so a new one can start.
+
+### Requirement 2 - Erasing and programming the application region
+
+1. On receiving the size, the bootloader unlocks the flash controller and
+   erases **exactly the 480 application pages** (bank 1 pages 32-255, then
+   bank 2 pages 0-255), one page per main-loop pass so USB keeps being
+   serviced. It never touches pages 0-31, where the bootloader lives. It then
+   replies `SIZE_OK`.
+2. The host sends the image as chunks: a `uint16` length followed by up to 256
+   data bytes. Every chunk except the last must be a multiple of 8 bytes, so
+   every chunk starts on a double-word boundary.
+3. Each chunk is collected in a RAM buffer and written with
+   `HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD, ...)`, 8 bytes at a time.
+   If the final chunk is not a multiple of 8, it is padded with `0xFF` (the
+   erased-flash value), so every byte of the image lands in flash unchanged.
+4. The bootloader replies `CHUNK_OK` after each chunk and `RECEIVED` after the
+   last one, then locks the flash controller again. Any erase or program error
+   locks flash, replies `ERROR`, and turns on the red LED.
+
+### Requirement 4 / hand-off - Jumping to the application
+
+`JumpToApplication()` in `Lab3_Bootloader/Core/Src/main.c` mirrors the
+Cortex-M reset sequence for the application:
+
+1. De-initializes USB, clocks and HAL peripherals, stops SysTick, and disables
+   and clears every NVIC interrupt, so nothing from the bootloader fires into
+   the application.
+2. Sets `SCB->VTOR = 0x08010000`, so interrupts use the application's vector
+   table.
+3. Loads the MSP from the application's first vector-table word
+   (`*(uint32_t *)0x08010000`).
+4. Branches to the application's reset handler
+   (`*(uint32_t *)0x08010004`).
+
+Before jumping, `App_IsValid()` checks that the initial MSP points into SRAM1
+and the reset handler points into the application region, so the bootloader
+never jumps into erased or garbage flash.
+
+The **User button (B1, PC13)** triggers the jump:
+
+- While waiting in the update window (no update started), pressing it
+  launches the installed application immediately, with no transfer needed.
+- After a new image has been written, the bootloader stays put with the blue
+  LED blinking until the button is pressed, then launches the new firmware.
+  Set `LAUNCH_AFTER_UPDATE` to `1` in the bootloader's `main.c` to launch
+  automatically instead.
+- While a transfer is in progress, the button is ignored, because the flash
+  holds a half-written image.
+
+### Requirement 3 - Python host
+
+`Lab3_Host/firmware_sender.py`:
+
+1. Reads the `.bin` file in binary mode and checks its size (1 byte to 960 KB).
+2. Finds the bootloader's COM port by USB VID/PID (or uses `--port`).
+3. Sends `UPDATE`, waits for `UPDATE_OK`; sends the `uint32` size, waits up to
+   60 s for `SIZE_OK` (the full 480-page erase takes ~10 s).
+4. Sends the image in 256-byte chunks and **waits for each chunk's
+   acknowledgement before sending the next**, so the bootloader's receive
+   buffer can never overflow while it is programming flash.
+5. Stops with an error message if the bootloader answers `ERROR` or anything
+   unexpected.
+
+### Status LEDs (bootloader)
+
+| LED          | Meaning                                                    |
+|--------------|------------------------------------------------------------|
+| Blue LD2 on  | Bootloader running, waiting for an update or the button   |
+| Blue LD2 blinking | New firmware written; press the User button to launch |
+| Red LD3 on   | Last transfer failed (cleared by the next `UPDATE`)        |
+
+The application blinks green LD1: 500 ms toggle with `FAST_BLINK 0`, 100 ms
+with `FAST_BLINK 1`.
 
 ## Hardware connections
 
@@ -19,8 +129,7 @@ Use both board connectors during an update:
 - **USB PWR** connects the onboard ST-Link for power, flashing, and debugging.
 - **USER USB** connects the STM32 USB CDC bootloader to the host computer.
 
-The bootloader USB device uses VID/PID `0483:5740`. The ST-Link virtual COM
-port (`0483:374B`) is not the bootloader port.
+The ST-Link virtual COM port (`0483:374B`) is not the bootloader port.
 
 ## Build
 
@@ -41,13 +150,15 @@ The important outputs are:
 - `Lab3_Bootloader/build/Debug/Lab3_Bootloader.elf`
 - `Lab3_Application/build/Debug/Lab3_Application.bin`
 
-## Initial bootloader flash
+## Initial flash
 
 Connect USB PWR and flash `Lab3_Bootloader.elf` with the STM32Cube ST-Link
-debugger. Only the bootloader must be flashed through ST-Link; later application
-updates are sent through USER USB.
+debugger. For the "before" state, either flash the slow-blink
+`Lab3_Application.elf` once with ST-Link (it is linked at `0x08010000`), or
+send it through the bootloader as below. After this, application updates go
+through USER USB only.
 
-## Send an application update
+## Send an application update (demo steps)
 
 Install the host dependency once:
 
@@ -55,24 +166,22 @@ Install the host dependency once:
 python -m pip install pyserial
 ```
 
-Connect both USB cables, then run:
+1. Set `FAST_BLINK` to `1` in `Lab3_Application/Core/Src/main.c` and rebuild
+   the application.
+2. Connect both USB cables, then run:
 
-```powershell
-cd Lab3_Host
-python firmware_sender.py
-```
+   ```powershell
+   cd Lab3_Host
+   python firmware_sender.py
+   ```
 
-Press the board's RESET button when the tool asks for the bootloader COM port.
-The tool automatically selects the CDC port with VID/PID `0483:5740`, sends the
-application size, waits for the complete application-region erase, and transfers
-the binary in acknowledged 256-byte chunks.
+   Optional arguments: `--bin <path to .bin>` and `--port <COM port>`.
+3. Press the board's black RESET button when the tool says it is waiting for
+   the bootloader COM port (the update must start within the 10 s window).
+4. Wait for `Firmware transfer completed successfully`. The blue LED blinks.
+5. Press the blue User button. The application starts and LD1 blinks fast.
 
-After `Firmware transfer completed successfully`, the bootloader launches the
-new application. The sample application toggles LD1 every 500 ms.
-
-On later resets, the bootloader waits 10 seconds for an update before launching
-the installed application. The user button can launch a valid installed
-application during that waiting window.
+Repeat with a different build to update again. No ST-Link is needed.
 
 ## Tests
 
@@ -82,6 +191,9 @@ Run the requirement suite from this directory:
 python Lab3_Tests/test_requirements.py -v
 ```
 
-The tests require PySerial and a host GCC compiler. They exercise USB packet
-splitting, full application-region erase and programming, invalid inputs,
-timeouts, interrupted transfers, application handoff, and repeated updates.
+The tests require PySerial and a host GCC compiler (MSYS2 ucrt64 on Windows).
+They compile the real bootloader sources against a simulated HAL and exercise
+USB packet splitting, full application-region erase and programming, invalid
+inputs, timeouts, interrupted transfers, the button-triggered hand-off, and
+repeated updates. Build both firmware projects first to enable the build-output
+checks.
