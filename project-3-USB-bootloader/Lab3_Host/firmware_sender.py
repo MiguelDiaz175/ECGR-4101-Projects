@@ -1,4 +1,17 @@
+"""Send a Lab3_Application .bin to the Lab 3 USB CDC bootloader.
 
+Usage:
+    python firmware_sender.py                      # default build/Debug .bin, auto-detect port
+    python firmware_sender.py --bin path/to/app.bin --port COM5
+
+Protocol (all integers little-endian):
+    host -> "UPDATE"              board -> "UPDATE_OK"
+    host -> u32 image size        board -> "SIZE_OK"   (after erasing the app region)
+    host -> u16 len + <=256 bytes board -> "CHUNK_OK"  (or "RECEIVED" for the last one)
+Any failure is answered with "ERROR".
+"""
+
+import argparse
 import serial
 import struct
 import time
@@ -37,8 +50,10 @@ def wait_for_response(ser, expected):
             f"Expected {expected!r}, received {response!r}"
         )
 
-def send_firmware():
-    firmware = FIRMWARE_PATH.read_bytes()
+def send_firmware(firmware_path=None, port=None):
+    firmware_path = Path(firmware_path) if firmware_path else FIRMWARE_PATH
+    print(f"Firmware file: {firmware_path}")
+    firmware = firmware_path.read_bytes()
 
     if not firmware:
         raise ValueError("Firmware file is empty")
@@ -48,7 +63,7 @@ def send_firmware():
 
     print(f"Firmware size: {len(firmware)} bytes")
 
-    port = find_port()
+    port = port or find_port()
     print(f"Using {port}")
 
     with serial.Serial(
@@ -91,10 +106,24 @@ def send_firmware():
             print(f"Received: {sent}/{len(firmware)} bytes")
 
         print("Firmware transfer completed successfully")
+        print("Press the blue User button on the board to launch the new application")
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Send an application .bin to the Lab 3 USB bootloader")
+    parser.add_argument(
+        "--bin", dest="firmware_path", type=Path, default=None,
+        help=f"application image to send (default: {FIRMWARE_PATH})")
+    parser.add_argument(
+        "--port", default=None,
+        help="bootloader COM port, e.g. COM5 or /dev/ttyACM0 "
+             "(default: auto-detect by USB VID/PID 0483:5740)")
+    return parser.parse_args()
 
 if __name__ == "__main__":
+    args = parse_args()
     try:
-        send_firmware()
+        send_firmware(args.firmware_path, args.port)
     except (serial.SerialException, OSError,
             RuntimeError, ValueError) as error:
         print(f"Transfer failed: {error}")

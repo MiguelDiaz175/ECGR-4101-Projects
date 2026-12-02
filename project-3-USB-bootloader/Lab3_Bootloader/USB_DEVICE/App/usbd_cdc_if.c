@@ -459,6 +459,8 @@ static void Bootloader_ResetReceiver(void)
 
 static void Bootloader_Fail(void)
 {
+    /* Red LD3 on: the last transfer failed (cleared by the next UPDATE). */
+    HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, GPIO_PIN_SET);
     HAL_FLASH_Lock();
     rxState = RX_ERROR;
     pendingReply = REPLY_ERROR;
@@ -480,6 +482,7 @@ static void Bootloader_ProcessByte(uint8_t data)
                 {
                     updateStarted = 1;
                     lastActivityTime = HAL_GetTick();
+                    HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, GPIO_PIN_RESET);
 
                     pendingReply = REPLY_UPDATE_OK;
                     rxState = RX_SIZE;

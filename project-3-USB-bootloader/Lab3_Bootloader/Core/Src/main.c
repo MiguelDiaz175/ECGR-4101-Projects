@@ -42,6 +42,16 @@
    send "UPDATE" before launching the installed application on its own. */
 #define BOOT_WAIT_TIMEOUT_MS  10000UL
 
+/* What happens once a new image has been fully written:
+   0 = stay in the bootloader (blue LD2 blinks) until the User button is
+       pressed, then hand off. This matches the lab's success criteria:
+       run the Python script, press the User button, see the new firmware.
+   1 = hand off to the new application immediately. */
+#define LAUNCH_AFTER_UPDATE   0
+
+/* Blink period of LD2 while a freshly written image waits for the button. */
+#define READY_BLINK_MS        250UL
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -85,23 +95,60 @@ int main(void)
   MX_USB_DEVICE_Init();
 
   uint32_t bootStartTick = HAL_GetTick();
-  uint8_t updateRequested = 0;
+  uint8_t updateRequested = 0;   /* an update was started since reset      */
+  uint8_t updateReady = 0;       /* a complete new image is waiting to run */
+
+  /* Status LEDs: blue LD2 on = bootloader is waiting for an update.
+     (Red LD3 is driven from usbd_cdc_if.c when a transfer fails.) */
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
 
   while (1)
   {
     uint8_t updateComplete = Bootloader_Task();
-    updateRequested |= Bootloader_UpdateStarted();
 
+    if (Bootloader_UpdateStarted())
+    {
+      /* A new transfer is erasing/programming flash: whatever image was
+         ready before is gone, and the button must not launch a half image. */
+      updateRequested = 1;
+      updateReady = 0;
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+    }
+
+    /* Requirement 2: every byte has been written and the flash re-locked. */
     if (updateComplete && App_IsValid())
+    {
+#if LAUNCH_AFTER_UPDATE
+      JumpToApplication();
+#else
+      updateRequested = 1;
+      updateReady = 1;
+#endif
+    }
+
+    if (updateReady)
+    {
+      /* Blink LD2: "new firmware written, press the User button". */
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin,
+          ((HAL_GetTick() / READY_BLINK_MS) & 1U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    }
+
+    uint8_t buttonPressed =
+        (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET);
+
+    /* Requirement 4: the User button launches the freshly written image. */
+    if (updateReady && buttonPressed && App_IsValid())
     {
       JumpToApplication();
     }
 
-    /* Do not launch while an update is active: the vector table may already
+    /* Requirements 1 and 4: with no update started, launch the installed
+       application on the User button or once the update window expires.
+       Do not launch while an update is active: the vector table may already
        look valid even though the rest of the image is still incomplete. */
     if (!updateRequested && App_IsValid() &&
         (((HAL_GetTick() - bootStartTick) >= BOOT_WAIT_TIMEOUT_MS) ||
-         (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_SET)))
+         buttonPressed))
     {
       JumpToApplication();
     }

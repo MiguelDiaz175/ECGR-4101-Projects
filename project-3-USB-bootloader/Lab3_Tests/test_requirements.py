@@ -421,12 +421,24 @@ class Req2FlashProgramming(SimTest):
         self.assertEqual(Link().transfer(app_image(300))[-1], "ERROR\n")
         self.assertEqual(get("sim_flash_locked", ctypes.c_int), 1, "after erase failure")
 
-    def test_hands_off_to_new_application_after_transfer(self):
+    def test_hands_off_to_new_application_on_button_after_transfer(self):
         self.assertEqual(Link().transfer(app_image(2000))[-1], "RECEIVED\n")
-        start = get("sim_tick")
-        self.assertEqual(run_main(), JUMPED)
-        self.assertEqual(get("sim_jump_tick"), start + 1, "did not launch right after the transfer")
+        press = get("sim_tick") + 2_000
+        self.assertEqual(run_main(button_ms=press), JUMPED)
+        self.assertEqual(get("sim_jump_tick"), press, "did not launch when the button was pressed")
         self.assertHandoff()
+
+    def test_new_image_waits_for_button_past_the_update_window(self):
+        self.assertEqual(Link().transfer(app_image(2000))[-1], "RECEIVED\n")
+        self.assertEqual(run_main(max_ms=3 * WINDOW_MS), STAYED,
+                         "launched a new image without the User button")
+
+    def test_new_update_cancels_a_ready_image(self):
+        self.assertEqual(Link().transfer(app_image(2000))[-1], "RECEIVED\n")
+        press = get("sim_tick") + 2_000
+        self.assertEqual(run_main(inject_ms=press - 1_000, inject=b"UPDATE", button_ms=press,
+                                  max_ms=20_000), STAYED,
+                         "button launched an image that a new update is overwriting")
 
 
 # --------------------------------------------------------------------------
@@ -518,7 +530,9 @@ class SuccessCriteria(SimTest):
 
         run_script(first)                                           # run the Python script
         self.assertEqual(flash(APP_BASE, len(first)), first)
-        self.assertEqual(run_main(), JUMPED)                        # application starts
+        press = get("sim_tick") + 1_000
+        self.assertEqual(run_main(button_ms=press), JUMPED)         # press User button -> app starts
+        self.assertEqual(get("sim_jump_tick"), press)
         self.assertHandoff(msp, entry)
 
         second = bytearray(first)                                   # "modify and rebuild"
