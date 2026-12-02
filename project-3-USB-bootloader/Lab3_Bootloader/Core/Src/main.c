@@ -52,6 +52,9 @@
 /* Blink period of LD2 while a freshly written image waits for the button. */
 #define READY_BLINK_MS        250UL
 
+/* Bonus B: fast red LD3 blink when the written image failed its CRC check. */
+#define CRC_FAIL_BLINK_MS     100UL
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -131,6 +134,15 @@ int main(void)
       /* Blink LD2: "new firmware written, press the User button". */
       HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin,
           ((HAL_GetTick() / READY_BLINK_MS) & 1U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    }
+
+    if (Bootloader_CrcFailed())
+    {
+      /* Bonus B: the image in flash does not match the host's CRC. Its
+         vector table has been erased, so it cannot be launched; signal the
+         failure until the host sends a new update. */
+      HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin,
+          ((HAL_GetTick() / CRC_FAIL_BLINK_MS) & 1U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     }
 
     uint8_t buttonPressed =

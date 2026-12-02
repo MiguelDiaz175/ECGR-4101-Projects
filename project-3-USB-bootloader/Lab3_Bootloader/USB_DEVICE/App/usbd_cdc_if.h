@@ -113,6 +113,7 @@ uint8_t CDC_Transmit_FS(uint8_t* Buf, uint16_t Len);
 
 uint8_t Bootloader_Task(void);
 uint8_t Bootloader_UpdateStarted(void);
+uint8_t Bootloader_CrcFailed(void);
 
 /* USER CODE END EXPORTED_FUNCTIONS */
 

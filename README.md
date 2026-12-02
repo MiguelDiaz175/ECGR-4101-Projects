@@ -23,7 +23,9 @@ pressed.
 - **Button jump:** the User button relocates `SCB->VTOR`, loads the
   application's MSP, and branches to its reset handler.
 - **Python host:** finds the bootloader's COM port and sends the `.bin` with
-  start (`UPDATE` + size) and per-chunk acknowledgement signaling.
+  start (`UPDATE` + size + CRC32) and per-chunk acknowledgement signaling.
+- **Bonus B (CRC32):** the bootloader re-checks the written flash against the
+  host's CRC32 and refuses to launch a mismatching image (red LED fast blink).
 
 **Demo video:** <!-- TODO: paste the unlisted YouTube link here --> _YouTube link goes here_
 

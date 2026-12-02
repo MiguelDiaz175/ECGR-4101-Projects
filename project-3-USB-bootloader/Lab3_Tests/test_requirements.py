@@ -25,6 +25,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -145,6 +146,11 @@ def app_image(size, seed=1):
     return (struct.pack("<II", APP_MSP, APP_RESET) + data[8:])[:size] if size >= 8 else data
 
 
+def header(image, crc=None):
+    """Size + CRC32 announcement sent after UPDATE (Bonus B)."""
+    return struct.pack("<II", len(image), zlib.crc32(image) if crc is None else crc)
+
+
 def install_app():
     """Leave a valid application vector table at 0x08010000."""
     write_flash(APP_BASE, struct.pack("<II", APP_MSP, APP_RESET))
@@ -182,12 +188,12 @@ class Link:
             lib.sim_step(1)
         return None
 
-    def transfer(self, image, chunk=256):
+    def transfer(self, image, chunk=256, crc=None):
         self.send(b"UPDATE")
         replies = [self.reply()]
         if replies[-1] != "UPDATE_OK\n":
             return replies
-        self.send(struct.pack("<I", len(image)))
+        self.send(header(image, crc))
         replies.append(self.reply())
         for offset in range(0, len(image), chunk):
             if replies[-1] not in ("SIZE_OK\n", "CHUNK_OK\n"):
@@ -352,7 +358,7 @@ class Req1UpdateMode(SimTest):
         link = Link()
         link.send(b"UPDATE")
         link.reply()
-        link.send(struct.pack("<I", 1000))
+        link.send(header(bytes(1000)))
         link.reply()
         link.send(struct.pack("<H", 256) + bytes(100))             # host stops mid-chunk
         self.assertEqual(link.reply(wait_ms=16_000), "ERROR\n")
@@ -383,7 +389,7 @@ class Req2FlashProgramming(SimTest):
         link = Link()
         link.send(b"UPDATE")
         link.reply()
-        link.send(struct.pack("<I", 8))
+        link.send(header(bytes(8)))
         self.assertEqual(link.reply(), "SIZE_OK\n")
         first = (APP_BASE - FLASH_BASE) // PAGE                     # page 32
         e = erases()
@@ -459,9 +465,10 @@ class Req3PythonHost(SimTest):
                 self.assertIn("completed successfully", out)
 
     def test_start_signalled_with_update_command_then_size(self):
-        run_script(app_image(600))
+        image = app_image(600)
+        run_script(image)
         writes = FakeSerial.instances[0].writes
-        self.assertEqual(writes[:2], [b"UPDATE", struct.pack("<I", 600)])
+        self.assertEqual(writes[:2], [b"UPDATE", header(image)])
 
     def test_paced_one_acknowledged_chunk_at_a_time(self):
         run_script(app_image(5000))
@@ -518,6 +525,48 @@ class Req4UserButton(SimTest):
 
 
 # --------------------------------------------------------------------------
+# Bonus B: verify the written image with a CRC32
+# --------------------------------------------------------------------------
+class BonusBCrc(SimTest):
+    def test_bootloader_crc_matches_python_zlib(self):
+        # Every successful transfer in this suite already relies on this; check
+        # awkward sizes explicitly, including a full 960 KB image.
+        for size in (1, 3, 8, 255, 4097, APP_MAX):
+            with self.subTest(size=size):
+                lib.sim_reset()
+                self.assertEqual(Link().transfer(app_image(size, seed=size))[-1], "RECEIVED\n")
+
+    def test_corrupted_image_rejected_and_never_launched(self):
+        image = app_image(3000)
+        corrupted_crc = zlib.crc32(image) ^ 0x1
+        self.assertEqual(Link().transfer(image, crc=corrupted_crc)[-1], "CRC_ERROR\n")
+        self.assertEqual(lib.sim_app_valid(), 0, "corrupt image still has a launchable vector table")
+        self.assertEqual(get("sim_flash_locked", ctypes.c_int), 1, "flash left unlocked after CRC failure")
+        self.assertTrue(lib.sim_bootloader_region_intact())
+        self.assertEqual(lib.sim_task(), 0, "CRC failure reported as a completed update")
+        self.assertEqual(run_main(button_ms=get("sim_tick") + 500, max_ms=30_000), STAYED,
+                         "User button launched an image that failed its CRC")
+        lib.sim_reboot()                                            # reset: timeout must not launch it either
+        self.assertEqual(run_main(max_ms=30_000), STAYED)
+
+    def test_new_update_after_crc_failure_succeeds(self):
+        image = app_image(2000)
+        self.assertEqual(Link().transfer(image, crc=0)[-1], "CRC_ERROR\n")
+        lib.sim_step(1)
+        self.assertEqual(Link().transfer(image), expected_replies(2000))
+        self.assertEqual(flash(APP_BASE, 2000), image)
+        self.assertEqual(lib.sim_app_valid(), 1)
+
+    def test_python_reports_crc_mismatch(self):
+        if fs is None:
+            self.skipTest("pyserial not installed")
+        with mock.patch.object(fs.zlib, "crc32", lambda data: 0xDEADBEEF):
+            with self.assertRaisesRegex(RuntimeError, "CRC32 mismatch"):
+                run_script(app_image(1500))
+        self.assertEqual(lib.sim_app_valid(), 0)
+
+
+# --------------------------------------------------------------------------
 # Success criteria, simulated end to end with the real application image
 # --------------------------------------------------------------------------
 class SuccessCriteria(SimTest):
@@ -556,7 +605,7 @@ class Recovery(SimTest):
         link = Link()                                               # first run, then Ctrl+C
         link.send(b"UPDATE")
         link.reply()
-        link.send(struct.pack("<I", 4000))
+        link.send(header(bytes(4000)))
         link.reply()
         for _ in range(16_000):                                     # board times out; its ERROR
             lib.sim_step(1)                                         # reply waits, unread

@@ -6,15 +6,18 @@ Usage:
 
 Protocol (all integers little-endian):
     host -> "UPDATE"              board -> "UPDATE_OK"
-    host -> u32 image size        board -> "SIZE_OK"   (after erasing the app region)
+    host -> u32 size + u32 CRC32  board -> "SIZE_OK"   (after erasing the app region)
     host -> u16 len + <=256 bytes board -> "CHUNK_OK"  (or "RECEIVED" for the last one)
-Any failure is answered with "ERROR".
+Any failure is answered with "ERROR". If the image read back from flash does
+not match the CRC32 (Bonus B), the last chunk is answered with "CRC_ERROR"
+and the bootloader refuses to launch it.
 """
 
 import argparse
 import serial
 import struct
 import time
+import zlib
 from pathlib import Path
 from serial.tools import list_ports
 
@@ -45,6 +48,12 @@ def wait_for_response(ser, expected):
         "ascii", errors="replace"
     ).strip()
 
+    if response == "CRC_ERROR":
+        raise RuntimeError(
+            "CRC32 mismatch: the image in flash does not match the .bin file. "
+            "The bootloader will not launch it; run the script again"
+        )
+
     if response != expected:
         raise RuntimeError(
             f"Expected {expected!r}, received {response!r}"
@@ -61,7 +70,8 @@ def send_firmware(firmware_path=None, port=None):
     if len(firmware) > 960 * 1024:
         raise ValueError("Firmware exceeds application region")
 
-    print(f"Firmware size: {len(firmware)} bytes")
+    crc = zlib.crc32(firmware) & 0xFFFFFFFF
+    print(f"Firmware size: {len(firmware)} bytes, CRC32: 0x{crc:08X}")
 
     port = port or find_port()
     print(f"Using {port}")
@@ -83,11 +93,11 @@ def send_firmware(firmware_path=None, port=None):
         wait_for_response(ser, "UPDATE_OK")
         print("Bootloader entered update mode")
 
-        ser.write(struct.pack("<I", len(firmware)))
+        ser.write(struct.pack("<II", len(firmware), crc))
         ser.flush()
 
         wait_for_response(ser, "SIZE_OK")
-        print("Firmware size accepted")
+        print("Firmware size and CRC32 accepted")
 
         for offset in range(0, len(firmware), CHUNK_SIZE):
             chunk = firmware[offset:offset + CHUNK_SIZE]
@@ -105,7 +115,7 @@ def send_firmware(firmware_path=None, port=None):
 
             print(f"Received: {sent}/{len(firmware)} bytes")
 
-        print("Firmware transfer completed successfully")
+        print("Firmware transfer completed successfully (CRC32 verified by the bootloader)")
         print("Press the blue User button on the board to launch the new application")
 
 def parse_args():

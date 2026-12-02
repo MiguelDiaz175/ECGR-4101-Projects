@@ -44,9 +44,10 @@ which only copies them into a 4 KB ring buffer. The main loop drains the ring
 through `Bootloader_Task()`, so flash work never runs inside the USB interrupt.
 
 The **end of the transfer is found from a length prefix**: right after
-`UPDATE`, the host sends the image size as a little-endian `uint32`. The
-bootloader rejects a size of 0 or anything larger than 960 KB, and knows it is
-done when exactly that many bytes have been programmed. A 15 second inactivity
+`UPDATE`, the host sends the image size as a little-endian `uint32`, followed
+by the image's CRC32 (see Bonus B). The bootloader rejects a size of 0 or
+anything larger than 960 KB, and knows it is done when exactly that many bytes
+have been programmed. A 15 second inactivity
 timeout aborts a stalled transfer (reply `ERROR`) so a new one can start.
 
 ### Requirement 2 - Erasing and programming the application region
@@ -63,9 +64,10 @@ timeout aborts a stalled transfer (reply `ERROR`) so a new one can start.
    `HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD, ...)`, 8 bytes at a time.
    If the final chunk is not a multiple of 8, it is padded with `0xFF` (the
    erased-flash value), so every byte of the image lands in flash unchanged.
-4. The bootloader replies `CHUNK_OK` after each chunk and `RECEIVED` after the
-   last one, then locks the flash controller again. Any erase or program error
-   locks flash, replies `ERROR`, and turns on the red LED.
+4. The bootloader replies `CHUNK_OK` after each chunk. After the last one it
+   verifies the CRC32 (Bonus B), locks the flash controller again, and replies
+   `RECEIVED`. Any erase or program error locks flash, replies `ERROR`, and
+   turns on the red LED.
 
 ### Requirement 4 / hand-off - Jumping to the application
 
@@ -103,13 +105,39 @@ The **User button (B1, PC13)** triggers the jump:
 
 1. Reads the `.bin` file in binary mode and checks its size (1 byte to 960 KB).
 2. Finds the bootloader's COM port by USB VID/PID (or uses `--port`).
-3. Sends `UPDATE`, waits for `UPDATE_OK`; sends the `uint32` size, waits up to
-   60 s for `SIZE_OK` (the full 480-page erase takes ~10 s).
+3. Sends `UPDATE`, waits for `UPDATE_OK`; sends the `uint32` size and the
+   `uint32` CRC32 (`zlib.crc32` of the file), then waits up to 60 s for
+   `SIZE_OK` (the full 480-page erase takes ~10 s).
 4. Sends the image in 256-byte chunks and **waits for each chunk's
    acknowledgement before sending the next**, so the bootloader's receive
    buffer can never overflow while it is programming flash.
-5. Stops with an error message if the bootloader answers `ERROR` or anything
-   unexpected.
+5. Stops with an error message if the bootloader answers `ERROR`,
+   `CRC_ERROR`, or anything unexpected.
+
+### Bonus B - CRC32 verification
+
+A transfer can be silently corrupted (a dropped byte, noise, or a buffering
+bug), and without a check the bootloader would jump into a broken image.
+
+- The Python script computes the standard CRC-32 (`zlib.crc32`, IEEE
+  polynomial, reflected, init/final XOR `0xFFFFFFFF`) over the `.bin` file and
+  sends it right after the size.
+- After the last double word is programmed, the bootloader recomputes the
+  CRC-32 in software (16-entry nibble table, `Crc32()` in `usbd_cdc_if.c`)
+  over the bytes **read back from flash** at `0x08010000`, so it checks what
+  was actually written, not just what arrived over USB. The `0xFF` padding
+  after the image is not included.
+- **Match:** reply `RECEIVED`; the blue LED blinks and the User button
+  launches the image.
+- **Mismatch:** the bootloader erases the application's first page, which
+  holds the vector table. `App_IsValid()` then rejects the image, so neither
+  the User button nor the 10 s boot timeout can launch it, even after a reset.
+  It locks flash, replies `CRC_ERROR`, and **fast-blinks the red LED** until
+  the host starts a new update. Running the script again recovers.
+
+Limitation: the CRC is only checked right after an update. It is not stored
+in flash and re-checked on every boot, so later flash corruption (rare) would
+not be detected.
 
 ### Status LEDs (bootloader)
 
@@ -118,6 +146,7 @@ The **User button (B1, PC13)** triggers the jump:
 | Blue LD2 on  | Bootloader running, waiting for an update or the button   |
 | Blue LD2 blinking | New firmware written; press the User button to launch |
 | Red LD3 on   | Last transfer failed (cleared by the next `UPDATE`)        |
+| Red LD3 fast blink | Written image failed its CRC32 check; it will not be launched |
 
 The application blinks green LD1: 500 ms toggle with `FAST_BLINK 0`, 100 ms
 with `FAST_BLINK 1`.
@@ -194,6 +223,7 @@ python Lab3_Tests/test_requirements.py -v
 The tests require PySerial and a host GCC compiler (MSYS2 ucrt64 on Windows).
 They compile the real bootloader sources against a simulated HAL and exercise
 USB packet splitting, full application-region erase and programming, invalid
-inputs, timeouts, interrupted transfers, the button-triggered hand-off, and
-repeated updates. Build both firmware projects first to enable the build-output
+inputs, timeouts, interrupted transfers, the button-triggered hand-off,
+repeated updates, and the CRC32 check (bootloader CRC matches Python's
+`zlib.crc32`; a mismatching image is rejected and can never be launched). Build both firmware projects first to enable the build-output
 checks.
