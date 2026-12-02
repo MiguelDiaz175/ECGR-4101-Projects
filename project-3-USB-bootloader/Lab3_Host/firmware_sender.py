@@ -54,7 +54,7 @@ def send_firmware():
     with serial.Serial(
         port,
         BAUDRATE,
-        timeout=20,  # covers ~11 s app-region erase before SIZE_OK
+        timeout=60,  # allow worst-case full app-region erase before SIZE_OK
         write_timeout=5
     ) as ser:
 

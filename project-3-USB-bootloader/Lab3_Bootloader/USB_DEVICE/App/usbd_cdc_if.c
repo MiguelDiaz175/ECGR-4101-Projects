@@ -41,6 +41,7 @@ typedef enum
 {
     RX_COMMAND,
     RX_SIZE,
+    RX_ERASE,
     RX_CHUNK_LENGTH,
     RX_CHUNK_DATA,
     RX_DONE,
@@ -82,6 +83,8 @@ static uint16_t chunkIndex = 0;
 static uint32_t expectedFirmwareSize = 0;
 static uint32_t firmwareBytesProcessed = 0;
 static uint32_t lastActivityTime = 0;
+static uint32_t eraseBank = FLASH_BANK_1;
+static uint32_t erasePage = 32U;
 
 static uint8_t updateStarted = 0;
 static volatile uint8_t replyInFlight = 0;
@@ -447,6 +450,8 @@ static void Bootloader_ResetReceiver(void)
 
     expectedFirmwareSize = 0;
     firmwareBytesProcessed = 0;
+    eraseBank = FLASH_BANK_1;
+    erasePage = 32U;
 
     updateStarted = 0;
     lastActivityTime = HAL_GetTick();
@@ -509,25 +514,21 @@ static void Bootloader_ProcessByte(uint8_t data)
                     break;
                 }
 
-                /* App region = bank 1 pages 32-255 + bank 2 pages 0-255 (480 x 2 KB). */
-                FLASH_EraseInitTypeDef bank1 = { FLASH_TYPEERASE_PAGES, FLASH_BANK_1, 32U, 224U };
-                FLASH_EraseInitTypeDef bank2 = { FLASH_TYPEERASE_PAGES, FLASH_BANK_2, 0U, 256U };
-                uint32_t pageError;
-
+                /* Erase the complete application region before programming.
+                   Bootloader_Task erases one page per call so USB continues to
+                   be serviced instead of disappearing during one long erase. */
                 HAL_FLASH_Unlock();
                 __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
-
-                if (HAL_FLASHEx_Erase(&bank1, &pageError) != HAL_OK ||
-                    HAL_FLASHEx_Erase(&bank2, &pageError) != HAL_OK)
-                {
-                    Bootloader_Fail();
-                }
-                else
-                {
-                    pendingReply = REPLY_SIZE_OK;
-                    rxState = RX_CHUNK_LENGTH;
-                }
+                eraseBank = FLASH_BANK_1;
+                erasePage = 32U;
+                rxState = RX_ERASE;
             }
+            break;
+        }
+
+        case RX_ERASE:
+        {
+            /* Erasing is driven by Bootloader_Task, not by received bytes. */
             break;
         }
 
@@ -641,6 +642,7 @@ uint8_t Bootloader_Task(void)
     if (updateStarted &&
         pendingReply == REPLY_NONE &&
         !replyInFlight &&
+        rxState != RX_ERASE &&
         rxState != RX_DONE &&
         rxState != RX_ERROR)
     {
@@ -728,6 +730,42 @@ uint8_t Bootloader_Task(void)
 
         Bootloader_ResetReceiver();
         return done;
+    }
+
+    /* Erase one 2 KB page per task call.  This preserves the requirement to
+       clear the entire application region while giving USB interrupts and the
+       main loop a chance to run between page operations. */
+    if (rxState == RX_ERASE)
+    {
+        FLASH_EraseInitTypeDef erase = {
+            FLASH_TYPEERASE_PAGES,
+            eraseBank,
+            erasePage,
+            1U
+        };
+        uint32_t pageError;
+
+        if (HAL_FLASHEx_Erase(&erase, &pageError) != HAL_OK)
+        {
+            Bootloader_Fail();
+            return 0;
+        }
+
+        erasePage++;
+
+        if (eraseBank == FLASH_BANK_1 && erasePage == 256U)
+        {
+            eraseBank = FLASH_BANK_2;
+            erasePage = 0U;
+        }
+        else if (eraseBank == FLASH_BANK_2 && erasePage == 256U)
+        {
+            pendingReply = REPLY_SIZE_OK;
+            rxState = RX_CHUNK_LENGTH;
+            lastActivityTime = HAL_GetTick();
+        }
+
+        return 0;
     }
 
 
