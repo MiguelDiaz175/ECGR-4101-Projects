@@ -271,7 +271,7 @@ def sim_sleep(seconds):
         lib.sim_step(1)
 
 
-def run_script(image, ports=None, serial_cls=FakeSerial):
+def run_script(image, ports=None, serial_cls=FakeSerial, **kwargs):
     """Run the real firmware_sender.send_firmware() against the simulation."""
     if fs is None:
         raise unittest.SkipTest("pyserial not installed")
@@ -289,7 +289,7 @@ def run_script(image, ports=None, serial_cls=FakeSerial):
              mock.patch.object(fs.list_ports, "comports", lambda: ports), \
              mock.patch.object(fs.time, "sleep", sim_sleep), \
              contextlib.redirect_stdout(out):
-            fs.send_firmware()
+            fs.send_firmware(**kwargs)
     return out.getvalue()
 
 
@@ -564,6 +564,17 @@ class BonusBCrc(SimTest):
             with self.assertRaisesRegex(RuntimeError, "CRC32 mismatch"):
                 run_script(app_image(1500))
         self.assertEqual(lib.sim_app_valid(), 0)
+
+    def test_bad_crc_demo_option_is_rejected_then_good_run_recovers(self):
+        image = app_image(2500)
+        out = run_script(image, bad_crc=True)
+        self.assertIn("rejected the image", out)
+        self.assertEqual(lib.sim_app_valid(), 0, "bad-CRC image left launchable")
+        self.assertEqual(run_main(button_ms=get("sim_tick") + 500, max_ms=20_000), STAYED)
+        out = run_script(image)                                     # normal run fixes it
+        self.assertIn("completed successfully", out)
+        self.assertEqual(flash(APP_BASE, len(image)), image)
+        self.assertEqual(lib.sim_app_valid(), 1)
 
 
 # --------------------------------------------------------------------------

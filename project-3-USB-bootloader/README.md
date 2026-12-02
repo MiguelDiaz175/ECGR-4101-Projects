@@ -135,6 +135,12 @@ bug), and without a check the bootloader would jump into a broken image.
   It locks flash, replies `CRC_ERROR`, and **fast-blinks the red LED** until
   the host starts a new update. Running the script again recovers.
 
+**Demo the failure case:** `python firmware_sender.py --bad-crc` sends a
+deliberately wrong CRC32. The whole image is transferred and written, then the
+bootloader replies `CRC_ERROR`, the red LED fast-blinks, and the User button
+does nothing. Run `python firmware_sender.py` again (no flag) to install a good
+image.
+
 Limitation: the CRC is only checked right after an update. It is not stored
 in flash and re-checked on every boot, so later flash corruption (rare) would
 not be detected.
