@@ -67,11 +67,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # Add user defined libraries
 )
 
-if(CMAKE_OBJCOPY)
-    set(OBJCOPY_TOOL ${CMAKE_OBJCOPY})
-else()
-    find_program(OBJCOPY_TOOL arm-none-eabi-objcopy REQUIRED)
-endif()
+# objcopy lives next to the compiler; the bare name is often not on PATH.
+get_filename_component(TOOLCHAIN_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program(OBJCOPY_TOOL arm-none-eabi-objcopy HINTS "${TOOLCHAIN_BIN_DIR}" REQUIRED)
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
     COMMAND ${OBJCOPY_TOOL}
