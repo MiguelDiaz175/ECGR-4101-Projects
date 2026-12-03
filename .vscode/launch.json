@@ -1,10 +1,49 @@
 {
-    // Use IntelliSense to learn about possible attributes.
-    // Hover to view descriptions of existing attributes.
-    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    // Debug configurations for the repository root.
+    // Build the project first (Debug preset); these load the ELF directly,
+    // so they do not depend on which file is open in the editor.
     "version": "0.2.0",
     "configurations": [
         {
+            // Flash the bootloader to 0x08000000 and stop at its main().
+            "type": "stlinkgdbtarget",
+            "request": "launch",
+            "name": "Lab3 Bootloader: flash + debug",
+            "deviceName": "STM32L496ZGT6P",
+            "deviceCore": "Cortex-M4",
+            "cwd": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Bootloader",
+            "runEntry": "main",
+            "imagesAndSymbols": [
+                {
+                    "imageFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Bootloader/build/Debug/Lab3_Bootloader.elf",
+                    "symbolFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Bootloader/build/Debug/Lab3_Bootloader.elf"
+                }
+            ]
+        },
+        {
+            // Flash the bootloader AND the application (linked at 0x08010000).
+            // The board starts in the bootloader, which launches the app after
+            // the 10 s window or when the User button is pressed.
+            "type": "stlinkgdbtarget",
+            "request": "launch",
+            "name": "Lab3 Bootloader + Application: flash both",
+            "deviceName": "STM32L496ZGT6P",
+            "deviceCore": "Cortex-M4",
+            "cwd": "${workspaceFolder}/project-3-USB-bootloader",
+            "imagesAndSymbols": [
+                {
+                    "imageFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Bootloader/build/Debug/Lab3_Bootloader.elf",
+                    "symbolFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Bootloader/build/Debug/Lab3_Bootloader.elf"
+                },
+                {
+                    "imageFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Application/build/Debug/Lab3_Application.elf",
+                    "symbolFileName": "${workspaceFolder}/project-3-USB-bootloader/Lab3_Application/build/Debug/Lab3_Application.elf"
+                }
+            ]
+        },
+        {
+            // Original STM32Cube snippet: only works when the opened folder
+            // is itself a single CubeMX project (e.g. Lab3_Bootloader).
             "type": "stlinkgdbtarget",
             "request": "launch",
             "name": "STM32Cube: Launch ST-Link GDB Server",
