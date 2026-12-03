@@ -27,7 +27,7 @@ pressed.
 - **Bonus B (CRC32):** the bootloader re-checks the written flash against the
   host's CRC32 and refuses to launch a mismatching image (red LED fast blink).
 
-**Demo video:** <!-- TODO: paste the unlisted YouTube link here --> _YouTube link goes here_
+**Demo video:** https://youtube.com/shorts/esu2unWlw9Y
 
 See the [Project 3 README](project-3-USB-bootloader/README.md) for full
 details, build steps, and demo steps.

@@ -5,7 +5,7 @@ application image from a Python host over the board's USB OTG FS port, erases
 and programs the application flash region, and hands control to the new
 application when the User button is pressed.
 
-**Demo video:** <!-- TODO: paste the unlisted YouTube link here --> _YouTube link goes here_
+**Demo video:** https://youtube.com/shorts/esu2unWlw9Y
 
 ## Project layout
 
